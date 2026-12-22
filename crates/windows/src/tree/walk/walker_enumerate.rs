@@ -2,6 +2,7 @@ use agent_desktop_core::{AdapterError, Deadline, LocatorStats, ObservedSubtree};
 use serde_json::json;
 
 use super::walker::{NodeKey, TreeSource, WalkBudget};
+use super::walker_axis::EnumerationAxis;
 use super::walker_observe::observe;
 use crate::actions::click_container::AncestorFacts;
 use crate::tree::automation::{UiaFailure, uia_failure_error};
@@ -25,24 +26,6 @@ const BOUNDARY_COUNT_BUDGET: std::time::Duration = std::time::Duration::from_mil
 /// incompleteness for all of them, while the error list stays bounded so a
 /// trace segment cannot be flooded from a single walk.
 const MAX_REPORTED_FAILURES: usize = 8;
-
-/// Which enumeration or post-enumeration refresh call faulted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumerationAxis {
-    FirstChild,
-    NextSibling,
-    Refresh,
-}
-
-impl EnumerationAxis {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::FirstChild => "first_child",
-            Self::NextSibling => "next_sibling",
-            Self::Refresh => "refresh",
-        }
-    }
-}
 
 /// One node's child list as the enumeration loop found it.
 struct ChildRead<N> {
@@ -138,6 +121,16 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
     /// full sibling list read knows how many children it skipped, but a
     /// deadline- or sibling-cap-cut list has an unknowable count and marks the
     /// node without one.
+    ///
+    /// A node whose children were just enumerated is read once more, so its
+    /// evidence comes from the same moment as its child list. Its first read
+    /// arrived with the sibling enumeration that found it, which is earlier than
+    /// the read of its own children by every earlier sibling's subtree; on a list
+    /// that re-orders while it is read, the two address different items, and a
+    /// re-sorting list would otherwise publish a row whose name disagrees with
+    /// its cells. Leaves keep the read they arrived with, and a node at a depth
+    /// boundary enumerates its children without publishing any of them, so there
+    /// is no row and cell pair to tear: neither pays the second read.
     fn visit_entered(
         &mut self,
         node: &S::Node,
@@ -165,7 +158,11 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
             self.budget.deadline
         };
         let read = self.read_children(node, raw_depth, read_deadline);
-        if !read.elements.is_empty() {
+        let truncated_by_raw_depth =
+            raw_depth >= self.budget.max_raw_depth && !read.elements.is_empty();
+        let at_boundary =
+            truncated_by_raw_depth || child_logical_depth > self.budget.max_logical_depth;
+        if !read.elements.is_empty() && !at_boundary {
             match self.source.refreshed(node) {
                 Ok(fresh) => {
                     seen = observe(self.source, &fresh, &self.ancestor_facts);
@@ -180,10 +177,6 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
         }
         let facts = seen.facts();
         let evidence = seen.evidence;
-        let truncated_by_raw_depth =
-            raw_depth >= self.budget.max_raw_depth && !read.elements.is_empty();
-        let at_boundary =
-            truncated_by_raw_depth || child_logical_depth > self.budget.max_logical_depth;
         let (children, children_count, subtree_complete) = if at_boundary {
             if truncated_by_raw_depth {
                 self.stats.traversal.limits.depth_hits += 1;

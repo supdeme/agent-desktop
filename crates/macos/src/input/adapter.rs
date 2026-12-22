@@ -1,6 +1,6 @@
 use agent_desktop_core::{
     AdapterError, ClipboardContent, ClipboardFormat, Deadline, DragParams, InputOps,
-    InteractionLease, KeyCombo, MouseEvent, OperationReport,
+    InteractionLease, InteractionPolicy, MouseEvent, OperationReport,
 };
 
 use crate::adapter::MacOSAdapter;
@@ -16,13 +16,15 @@ impl InputOps for MacOSAdapter {
         Ok(report)
     }
 
-    fn key_event(
+    #[cfg(target_os = "macos")]
+    fn mouse_click_for_window(
         &self,
-        combo: &KeyCombo,
-        down: bool,
-        _lease: &InteractionLease,
-    ) -> Result<(), AdapterError> {
-        crate::input::keyboard::reject_standalone_key_state(combo, down)
+        window_id: &str,
+        event: MouseEvent,
+        policy: InteractionPolicy,
+        lease: &InteractionLease,
+    ) -> Result<OperationReport, AdapterError> {
+        crate::actions::window_click::click_window(window_id, event, policy, lease.deadline())
     }
 
     fn drag(

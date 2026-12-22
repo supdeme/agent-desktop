@@ -39,7 +39,7 @@ pub(crate) enum Commands {
     Find(FindArgs),
     #[command(about = "Take a PNG screenshot of an application window")]
     Screenshot(ScreenshotArgs),
-    #[command(about = "Read an element property (text, value, title, bounds, role, states)")]
+    #[command(about = "Read an element property (text, value, title, bounds, role, states, url)")]
     Get(GetArgs),
     #[command(
         about = "Check element state (visible, enabled, checked, focused, expanded, selected)"
@@ -91,7 +91,9 @@ pub(crate) enum Commands {
     Drag(DragCliArgs),
     #[command(about = "Move cursor to absolute screen coordinates (requires --headed)")]
     MouseMove(MouseMoveArgs),
-    #[command(about = "Click at absolute screen coordinates (requires --headed)")]
+    #[command(
+        about = "Click at absolute screen coordinates (requires --headed), or at a window-relative point with --window-id and --window-xy (headless)"
+    )]
     MouseClick(MouseClickArgs),
     #[command(
         about = "Press mouse button at coordinates (fails closed in stateless mode; use mouse-click or drag)"
@@ -130,7 +132,7 @@ pub(crate) enum Commands {
     #[command(about = "List accessibility surfaces for an app (window, menu, sheet ...)")]
     ListSurfaces(ListSurfacesArgs),
     #[command(
-        about = "Open a shell surface (start-menu, taskbar, dock, menu-bar-extras ...) and return the window it presents, if any"
+        about = "Open a shell surface (on macOS, notification-center) and return the window it presents, if any"
     )]
     OpenSystemSurface(OpenSystemSurfaceArgs),
     #[command(about = "List notifications from Notification Center")]
@@ -310,7 +312,7 @@ impl Commands {
             | Self::Batch(_) => true,
             Self::Screenshot(args) => args.output_path.is_some(),
             Self::ClipboardGet(args) => args.out.is_some(),
-            Self::Permissions(args) => args.request,
+            Self::Permissions(args) => args.request || args.guide,
             Self::Session(args) => {
                 !matches!(&args.action, crate::cli_args::session::SessionAction::List)
             }

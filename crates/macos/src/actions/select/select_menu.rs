@@ -3,7 +3,10 @@ use agent_desktop_core::{
     ErrorCode, InteractionPolicy,
 };
 
+use super::deliver::{deliver_candidate, deliver_collection_candidate};
+use super::menu_open::{MenuOpenOutcome, menu_root};
 use super::select_search::SelectSearch;
+use crate::system::process::process_identity::ProcessIdentity;
 use crate::tree::AXElement;
 
 const MAX_SELECT_NODES: usize = 16_384;
@@ -20,33 +23,45 @@ pub(crate) fn select_from_menu(
     let identity = require_identity(pid)?;
     let needs_opening = needs_opening(
         crate::actions::owned_menu::owned_menu_open(element, deadline) == Some(true),
-        || Ok(menu_root(pid, deadline)?.is_some()),
+        || Ok(crate::tree::surfaces::menu_element_for_pid(pid, deadline)?.is_some()),
     )?;
     let exposes_value = crate::tree::copy_value_typed(element, deadline).is_some();
-    if needs_opening && !open_menu(element, deadline)? {
-        return Err(AdapterError::new(
-            ErrorCode::ActionNotSupported,
-            "The target did not support AXShowMenu or AXPress",
-        )
-        .with_disposition(DeliverySemantics::not_delivered())
-        .with_suggestion("Use click to open the control, then snapshot the menu."));
+    if needs_opening {
+        match super::menu_open::open_menu(element, pid, deadline)? {
+            MenuOpenOutcome::Opened => {}
+            MenuOpenOutcome::NotDelivered => {
+                return Err(AdapterError::new(
+                    ErrorCode::ActionNotSupported,
+                    "The target did not open a menu with AXPress, AXShowMenu or AXOpen",
+                )
+                .with_disposition(DeliverySemantics::not_delivered())
+                .with_suggestion("Use click to open the control, then snapshot the menu."));
+            }
+            MenuOpenOutcome::DeliveredWithoutMenu => {
+                return Err(AdapterError::new(
+                    ErrorCode::ActionFailed,
+                    "The control's menu action was delivered but no menu appeared",
+                )
+                .with_disposition(DeliverySemantics::delivered_unverified())
+                .with_suggestion("Use click to open the control, then snapshot the menu."));
+            }
+        }
     }
-    let result = select_open_menu_item(pid, identity, value, deadline);
+    let result = select_open_menu_item(element, pid, identity, value, deadline);
     match result {
         Ok(_) if exposes_value => {
             verify_selected_value(element, value, deadline).map_err(after_menu_delivery)
         }
         Ok(verified) => Ok(verified),
         Err(error) => {
-            let _ = crate::actions::ax_helpers::try_ax_action_or_err(element, "AXCancel", deadline);
+            super::menu_open::dismiss_open_menu(element, pid);
             Err(failed_selection(needs_opening, error))
         }
     }
 }
 
-/// Opening the menu is already a delivery. In a menu that was open before,
-/// an item that was never found means nothing was pressed; any other error
-/// keeps the disposition its own mutation reported.
+/// Opening the menu is already a delivery. A missing item means nothing was
+/// pressed; any other error keeps the disposition its own mutation reported.
 fn failed_selection(opened_menu: bool, error: AdapterError) -> AdapterError {
     if opened_menu {
         return error.with_disposition(DeliverySemantics::delivered_unverified());
@@ -64,9 +79,8 @@ fn failed_selection(opened_menu: bool, error: AdapterError) -> AdapterError {
     }
 }
 
-/// The control's own open menu is the one to choose from. A menu that some
-/// other control opened is refused before anything is pressed, because an
-/// item of the same name there would select into the wrong control.
+/// The control's own open menu is the one to choose from. A menu another
+/// control opened is refused: a same-named item there would select wrongly.
 fn needs_opening(
     own_menu_open: bool,
     any_menu_open: impl FnOnce() -> Result<bool, AdapterError>,
@@ -123,6 +137,7 @@ fn after_menu_delivery(error: AdapterError) -> AdapterError {
 pub(crate) fn select_collection_item(
     element: &AXElement,
     value: &str,
+    policy: InteractionPolicy,
     deadline: Deadline,
 ) -> Result<DeliveryOutcome, AdapterError> {
     let Some(candidate) =
@@ -138,21 +153,13 @@ pub(crate) fn select_collection_item(
         .with_suggestion("Use find to inspect the collection's available items.")
         .with_disposition(DeliverySemantics::not_delivered()));
     };
-    select_collection_candidate(&candidate, deadline)
-}
-
-fn open_menu(element: &AXElement, deadline: Deadline) -> Result<bool, AdapterError> {
-    prepare(element, deadline)?;
-    if crate::actions::ax_helpers::try_ax_action_or_err(element, "AXShowMenu", deadline)? {
-        return Ok(true);
-    }
-    prepare(element, deadline)?;
-    crate::actions::ax_helpers::try_ax_action_or_err(element, "AXPress", deadline)
+    select_collection_candidate(&candidate, policy, deadline)
 }
 
 fn select_open_menu_item(
+    element: &AXElement,
     pid: i32,
-    identity: crate::system::process::process_identity::ProcessIdentity,
+    identity: ProcessIdentity,
     value: &str,
     deadline: Deadline,
 ) -> Result<bool, AdapterError> {
@@ -163,15 +170,14 @@ fn select_open_menu_item(
                 "The target process changed while selecting a menu item",
             ));
         }
-        if let Some(menu) = menu_root(pid, deadline)?
+        if let Some(menu) = menu_root(element, pid, deadline)?
             && let Some(candidate) =
                 find_named_descendant(&menu, value, deadline, SelectSearch::MenuItem)?
         {
-            let verified = activate_menu_item(&candidate, deadline)?;
-            return if verified {
+            return if activate_menu_item(&candidate, deadline)? {
                 Ok(true)
             } else {
-                wait_for_menu_to_close(pid, deadline)
+                wait_for_menu_to_close(element, pid, deadline)
             };
         }
         if deadline.is_expired() {
@@ -287,41 +293,15 @@ fn activate_menu_item(candidate: &AXElement, deadline: Deadline) -> Result<bool,
 
 fn select_collection_candidate(
     candidate: &AXElement,
+    policy: InteractionPolicy,
     deadline: Deadline,
 ) -> Result<DeliveryOutcome, AdapterError> {
-    deliver_candidate(
-        true,
+    deliver_collection_candidate(
+        policy,
         || super::container_select::select_within_container(candidate, deadline),
+        || crate::actions::background_effect::press_fallback_effect(candidate, policy, deadline),
         || press_candidate(candidate, deadline),
     )
-}
-
-fn deliver_candidate(
-    allow_selected_attribute: bool,
-    mut select_attribute: impl FnMut() -> Result<DeliveryOutcome, AdapterError>,
-    mut press: impl FnMut() -> Result<bool, AdapterError>,
-) -> Result<DeliveryOutcome, AdapterError> {
-    let selected_error = if allow_selected_attribute {
-        match select_attribute() {
-            Ok(DeliveryOutcome::NotDelivered) => None,
-            Ok(outcome) => return Ok(outcome),
-            Err(error) if error.disposition == DeliverySemantics::not_delivered() => Some(error),
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    if press()? {
-        return Ok(DeliveryOutcome::Delivered(DeliveryObservation::Unverified));
-    }
-    if let Some(error) = selected_error {
-        return Err(error);
-    }
-    Err(AdapterError::new(
-        ErrorCode::ActionNotSupported,
-        "The matching selection item did not support AXSelected or AXPress",
-    )
-    .with_disposition(DeliverySemantics::not_delivered()))
 }
 
 fn press_candidate(candidate: &AXElement, deadline: Deadline) -> Result<bool, AdapterError> {
@@ -329,14 +309,18 @@ fn press_candidate(candidate: &AXElement, deadline: Deadline) -> Result<bool, Ad
     crate::actions::ax_helpers::try_ax_action_or_err(candidate, "AXPress", deadline)
 }
 
-fn wait_for_menu_to_close(pid: i32, deadline: Deadline) -> Result<bool, AdapterError> {
-    menu_closed_after_press(|| Ok(menu_root(pid, deadline)?.is_some()), deadline)
+fn wait_for_menu_to_close(
+    element: &AXElement,
+    pid: i32,
+    deadline: Deadline,
+) -> Result<bool, AdapterError> {
+    menu_closed_after_press(
+        || Ok(menu_root(element, pid, deadline)?.is_some()),
+        deadline,
+    )
 }
 
-/// The item was already pressed, so a menu read that fails afterwards (a
-/// surface search that runs out of budget once the window redraws) leaves
-/// the press unverified; it is not evidence that the application stopped
-/// answering.
+/// The item was already pressed, so a failed menu read leaves the press unverified.
 fn menu_closed_after_press(
     mut menu_open: impl FnMut() -> Result<bool, AdapterError>,
     deadline: Deadline,
@@ -356,11 +340,6 @@ fn menu_closed_after_press(
     }
 }
 
-fn menu_root(pid: i32, deadline: Deadline) -> Result<Option<AXElement>, AdapterError> {
-    let instant = deadline;
-    crate::tree::surfaces::menu_element_for_pid(pid, instant)
-}
-
 fn require_pid(element: &AXElement, deadline: Deadline) -> Result<i32, AdapterError> {
     crate::system::app::app_ops::pid_from_element(element, deadline).ok_or_else(|| {
         AdapterError::new(
@@ -370,10 +349,8 @@ fn require_pid(element: &AXElement, deadline: Deadline) -> Result<i32, AdapterEr
     })
 }
 
-fn require_identity(
-    pid: i32,
-) -> Result<crate::system::process::process_identity::ProcessIdentity, AdapterError> {
-    crate::system::process::process_identity::ProcessIdentity::capture(pid)?.ok_or_else(|| {
+fn require_identity(pid: i32) -> Result<ProcessIdentity, AdapterError> {
+    ProcessIdentity::capture(pid)?.ok_or_else(|| {
         AdapterError::new(
             ErrorCode::AppUnresponsive,
             "The target process exited before menu selection",
@@ -381,7 +358,7 @@ fn require_identity(
     })
 }
 
-fn prepare(element: &AXElement, deadline: Deadline) -> Result<(), AdapterError> {
+pub(super) fn prepare(element: &AXElement, deadline: Deadline) -> Result<(), AdapterError> {
     crate::tree::properties::attributes::set_messaging_timeout(element, deadline)
 }
 

@@ -1,13 +1,13 @@
+use crate::system::display::session_capabilities::SessionCapabilities;
 use agent_desktop_core::system::launch_options::LaunchOptions;
 use agent_desktop_core::system::launch_result::LaunchResult;
 use agent_desktop_core::system::process_state::ProcessState;
 use agent_desktop_core::{
-    ActionResult, AdapterError, AdapterSession, AppInfo, Deadline, DeliverySemantics,
+    ActionResult, AdapterError, AppInfo, Deadline, DeliverySemantics,
     DismissAllNotificationsRequest, DismissNotificationRequest, DisplayInfo, ImageBuffer,
     InteractionLease, InteractionPolicy, KeyCombo, NotificationActionRequest, NotificationFilter,
     NotificationInfo, OperationReport, PermissionReport, ProcessIdentity, ScreenshotTarget,
-    SessionAffinity, SignalBaseline, SignalFilter, SnapshotSurface, SurfaceOpening, SystemOps,
-    WindowInfo, WindowOp,
+    SignalBaseline, SignalFilter, SnapshotSurface, SurfaceOpening, SystemOps, WindowInfo, WindowOp,
 };
 
 use crate::adapter::LinuxAdapter;
@@ -15,7 +15,7 @@ use crate::notifications;
 use crate::system::{
     close,
     focus::{escape_popup, key_dispatch},
-    interaction::{action_clock, interaction_lease, session},
+    interaction::{action_clock, interaction_lease},
     launch,
     menu::{menu_surface, menu_wait},
     permissions,
@@ -45,6 +45,10 @@ impl SystemOps for LinuxAdapter {
         crate::system::overlay::cursor_overlay::update(control)
     }
 
+    fn run_cursor_overlay_child(&self) -> Option<Result<(), AdapterError>> {
+        crate::system::overlay::renderer::process::entry_from_env()
+    }
+
     fn acquire_interaction_lease(
         &self,
         deadline: Deadline,
@@ -56,8 +60,17 @@ impl SystemOps for LinuxAdapter {
         permissions::report(self.bus(), deadline)
     }
 
+    fn request_permissions(
+        &self,
+        lease: &InteractionLease,
+    ) -> Result<PermissionReport, AdapterError> {
+        let deadline = lease.deadline();
+        permissions::request_grant(&SessionCapabilities::current(), deadline)?;
+        self.permission_report(deadline)
+    }
+
     fn focused_window(&self, deadline: Deadline) -> Result<Option<WindowInfo>, AdapterError> {
-        crate::system::focused_window(self.bus(), deadline)
+        crate::system::focused_window(self.bus(), &SessionCapabilities::current(), deadline)
     }
 
     fn resolve_window_strict(
@@ -65,7 +78,20 @@ impl SystemOps for LinuxAdapter {
         win: &WindowInfo,
         deadline: Deadline,
     ) -> Result<WindowInfo, AdapterError> {
-        crate::system::resolve_window_strict(self.bus(), win, deadline)
+        crate::system::resolve_window_strict(
+            self.bus(),
+            &SessionCapabilities::current(),
+            win,
+            deadline,
+        )
+    }
+
+    fn resolve_ref_focus_window(
+        &self,
+        entry: &agent_desktop_core::RefEntry,
+        deadline: Deadline,
+    ) -> Result<WindowInfo, AdapterError> {
+        crate::system::window::ref_focus::resolve_ref_focus_window(self, entry, deadline)
     }
 
     fn list_displays(&self, deadline: Deadline) -> Result<Vec<DisplayInfo>, AdapterError> {
@@ -111,7 +137,7 @@ impl SystemOps for LinuxAdapter {
         port: u16,
         deadline: Deadline,
     ) -> Result<bool, AdapterError> {
-        crate::system::process::tcp_listener::owns_listener(&process, port, deadline)
+        crate::system::process::proc_scan::owns_listener(&process, port, deadline)
     }
 
     fn process_state(
@@ -196,7 +222,13 @@ impl SystemOps for LinuxAdapter {
         policy: InteractionPolicy,
         lease: &InteractionLease,
     ) -> Result<Option<ActionResult>, AdapterError> {
-        escape_popup::close_transient_surface(self.bus(), process, window, policy, lease)
+        escape_popup::close_transient_surface(
+            (self.bus(), &SessionCapabilities::current()),
+            process,
+            window,
+            policy,
+            lease,
+        )
     }
 
     fn is_blocked_combo(&self, combo: &KeyCombo) -> bool {
@@ -244,29 +276,8 @@ impl SystemOps for LinuxAdapter {
         surfaces
     }
 
-    /// An application surface needs no probe. A kind that no shell surface
-    /// can be is refused without the shell probe, which takes up to its
-    /// budget on a session whose shell tree answers slowly.
     fn check_surface_support(&self, requested: SnapshotSurface) -> Result<(), AdapterError> {
-        if app_surfaces().contains(&requested) {
-            return Ok(());
-        }
-        let supported = match shell::kinds::kind_of(requested) {
-            Some(_) => self.supported_surfaces(),
-            None => answering_app_surfaces(self.bus()),
-        };
-        if supported.contains(&requested) {
-            return Ok(());
-        }
-        Err(requested.unavailable_error(&supported))
-    }
-
-    fn open_session(
-        &self,
-        _affinity: &SessionAffinity,
-        deadline: Deadline,
-    ) -> Result<Box<dyn AdapterSession>, AdapterError> {
-        Ok(Box::new(session::open(self.bus(), deadline)?))
+        check_surface(requested, || self.supported_surfaces())
     }
 
     fn dismiss_all_notifications(
@@ -317,6 +328,23 @@ impl SystemOps for LinuxAdapter {
     }
 }
 
+/// An application surface needs no probe. Any other kind is checked against
+/// the surfaces that work now, the list `status` reports, and a refusal names
+/// that whole list, shell surfaces included.
+fn check_surface(
+    requested: SnapshotSurface,
+    supported: impl FnOnce() -> Vec<SnapshotSurface>,
+) -> Result<(), AdapterError> {
+    if app_surfaces().contains(&requested) {
+        return Ok(());
+    }
+    let supported = supported();
+    if supported.contains(&requested) {
+        return Ok(());
+    }
+    Err(requested.unavailable_error(&supported))
+}
+
 /// The application surfaces, or none when the session's accessibility bus
 /// does not answer.
 fn answering_app_surfaces(bus: &crate::system::SharedBus) -> Vec<SnapshotSurface> {
@@ -336,3 +364,7 @@ fn app_surfaces() -> Vec<SnapshotSurface> {
     surfaces.extend(menu_surface::supported());
     surfaces
 }
+
+#[cfg(test)]
+#[path = "adapter_surface_tests.rs"]
+mod surface_tests;

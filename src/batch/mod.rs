@@ -12,14 +12,17 @@ use crate::{
         batch::BatchArgs,
         session::{SessionAction, SessionArgs, SessionEndArgs, SessionGcArgs, SessionStartArgs},
         skills::{SkillsAction, SkillsArgs, SkillsGetArgs},
+        system::{CloseAppArgs, LaunchArgs},
         trace::{TraceAction, TraceArgs, TraceExportArgs, TraceShowArgs},
     },
 };
 
 mod bounded_json;
 mod execution;
-mod preparation;
+pub(crate) mod preparation;
 mod result_entry;
+
+pub(crate) use preparation::{ParsedBatch, parse_and_validate, validate_entries};
 
 #[cfg(test)]
 #[path = "baseline_tests.rs"]
@@ -30,8 +33,24 @@ mod baseline_tests;
 mod open_system_surface_parity_tests;
 
 #[cfg(test)]
+#[path = "preparation_tests.rs"]
+mod preparation_tests;
+
+#[cfg(test)]
+#[path = "wait_preflight_tests.rs"]
+mod wait_preflight_tests;
+
+#[cfg(test)]
 #[path = "sandbox_tests.rs"]
 mod sandbox_tests;
+
+#[cfg(test)]
+#[path = "mouse_click_preflight_tests.rs"]
+mod mouse_click_preflight_tests;
+
+#[cfg(test)]
+#[path = "window_click_tests.rs"]
+mod window_click_tests;
 
 pub(crate) fn execute(
     args: BatchArgs,
@@ -40,6 +59,18 @@ pub(crate) fn execute(
     context: &CommandContext,
 ) -> Result<Value, AppError> {
     execution::execute(args, adapter, permission_report, context)
+}
+
+/// Runs the entries a caller already parsed, so a CLI invocation reads its JSON
+/// once and the scope, the preflight, and the run share the same entries.
+pub(crate) fn execute_parsed(
+    args: BatchArgs,
+    parsed: ParsedBatch,
+    adapter: &dyn PlatformAdapter,
+    permission_report: &PermissionReport,
+    context: &CommandContext,
+) -> Result<Value, AppError> {
+    execution::execute_parsed(args, parsed, adapter, permission_report, context)
 }
 
 pub(crate) fn parse_command(item: BatchCommand) -> Result<Commands, AppError> {
@@ -76,8 +107,14 @@ pub(crate) fn parse_command(item: BatchCommand) -> Result<Commands, AppError> {
         "mouse-down" => decode(command, item.args).map(Commands::MouseDown),
         "mouse-up" => decode(command, item.args).map(Commands::MouseUp),
         "mouse-wheel" => decode(command, item.args).map(Commands::MouseWheel),
-        "launch" => decode(command, item.args).map(Commands::Launch),
-        "close-app" => decode(command, item.args).map(Commands::CloseApp),
+        "launch" => decode::<LaunchArgs>(command, item.args).and_then(|args| {
+            args.target.required(command)?;
+            Ok(Commands::Launch(args))
+        }),
+        "close-app" => decode::<CloseAppArgs>(command, item.args).and_then(|args| {
+            args.target.required(command)?;
+            Ok(Commands::CloseApp(args))
+        }),
         "list-windows" => decode(command, item.args).map(Commands::ListWindows),
         "list-displays" => no_args(command, item.args).map(|()| Commands::ListDisplays),
         "list-apps" => decode(command, item.args).map(Commands::ListApps),

@@ -1,6 +1,6 @@
 use agent_desktop_core::{
-    AccessibilityNode, ActionOps, AdapterError, ClipboardContent, ClipboardFormat, Deadline,
-    DragParams, ElementState, InputOps, InteractionLease, KeyCombo, LiveElement, MouseEvent,
+    AccessibilityNode, AdapterError, ClipboardContent, ClipboardFormat, Deadline, DragParams,
+    ElementState, InputOps, InteractionLease, InteractionPolicy, LiveElement, MouseEvent,
     NativeHandle, ObservationOps, ObservationRequest, ObservationRoot, OperationReport,
     ProcessIdentity, Rect, RefEntry, SnapshotSurface, SurfaceInfo, TreeOptions, WindowFilter,
     WindowInfo,
@@ -133,7 +133,9 @@ impl ObservationOps for WindowsAdapter {
     /// read (`crate::tree::live_read`), which corroborates the verified
     /// process token before answering and fails retryable when an essential
     /// slot could not be read, and a dead provider token never satisfies
-    /// completeness (A14-9).
+    /// completeness (A14-9). Only the readers that return the value settle a
+    /// `TextPattern` control's document text; the value-free element read,
+    /// bounds, state and actions read without it.
     fn get_live_value(
         &self,
         handle: &NativeHandle,
@@ -184,17 +186,8 @@ impl ObservationOps for WindowsAdapter {
         handle: &NativeHandle,
         deadline: Deadline,
     ) -> Result<Option<ElementState>, AdapterError> {
-        let read = crate::tree::live_read::read_live_element(handle, deadline)?;
+        let read = crate::tree::live_read::read_live_element_without_value(handle, deadline)?;
         Ok(Some(crate::tree::live_read::live_state(&read)?))
-    }
-
-    fn get_live_actions(
-        &self,
-        handle: &NativeHandle,
-        deadline: Deadline,
-    ) -> Result<Option<Vec<String>>, AdapterError> {
-        let read = crate::tree::live_read::read_live_element(handle, deadline)?;
-        Ok(Some(crate::tree::live_read::live_actions(&read)?))
     }
 
     fn get_live_element(
@@ -203,6 +196,18 @@ impl ObservationOps for WindowsAdapter {
         deadline: Deadline,
     ) -> Result<LiveElement, AdapterError> {
         let read = crate::tree::live_read::read_live_element(handle, deadline)?;
+        crate::tree::live_read::live_element(&read)
+    }
+
+    /// The actionability preflight reads this, so a document the value read
+    /// cannot settle - a `TextPattern` control whose document range failed or
+    /// ran out of budget - never refuses a click, type or focus.
+    fn get_live_element_without_value(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<LiveElement, AdapterError> {
+        let read = crate::tree::live_read::read_live_element_without_value(handle, deadline)?;
         crate::tree::live_read::live_element(&read)
     }
 
@@ -219,7 +224,7 @@ impl ObservationOps for WindowsAdapter {
         handle: &NativeHandle,
         deadline: Deadline,
     ) -> Result<Option<Rect>, AdapterError> {
-        let read = crate::tree::live_read::read_live_element(handle, deadline)?;
+        let read = crate::tree::live_read::read_live_element_without_value(handle, deadline)?;
         Ok(crate::tree::live_read::live_bounds(&read))
     }
 
@@ -276,41 +281,6 @@ impl ObservationOps for WindowsAdapter {
             .ok_or_else(|| crate::system::shell::shell_surface::not_open_error(surface))
     }
 }
-impl ActionOps for WindowsAdapter {
-    fn foreground_effect(
-        &self,
-        _handle: &NativeHandle,
-        request: &agent_desktop_core::actions::action_request::ActionRequest,
-        _deadline: Deadline,
-    ) -> Result<Option<agent_desktop_core::DeclaredEffect>, AdapterError> {
-        Ok(match request.action {
-            agent_desktop_core::Action::SetFocus => Some(agent_desktop_core::DeclaredEffect {
-                effect: agent_desktop_core::Effect::FocusSteal,
-                kind: "focus",
-            }),
-            _ => None,
-        })
-    }
-
-    fn execute_action(
-        &self,
-        handle: &NativeHandle,
-        request: agent_desktop_core::actions::action_request::ActionRequest,
-        lease: &InteractionLease,
-    ) -> Result<agent_desktop_core::ActionResult, AdapterError> {
-        crate::actions::dispatch::execute_action_impl(handle, request, lease)
-    }
-
-    fn scroll_into_view(
-        &self,
-        handle: &NativeHandle,
-        policy: agent_desktop_core::InteractionPolicy,
-        lease: &InteractionLease,
-    ) -> Result<(), AdapterError> {
-        crate::actions::scroll_into_view::scroll_into_view_outcome(handle, lease, policy)
-            .map(|_| ())
-    }
-}
 impl InputOps for WindowsAdapter {
     fn mouse_event(
         &self,
@@ -322,17 +292,14 @@ impl InputOps for WindowsAdapter {
         Ok(report)
     }
 
-    /// A standalone key edge has no daemon to own the hold across a request
-    /// boundary, so it rejects the same way macOS's `key_event` does -
-    /// the atomic `press`/`type` composers live in the
-    /// `execute_action` physical legs, not here.
-    fn key_event(
+    fn mouse_click_for_window(
         &self,
-        combo: &KeyCombo,
-        down: bool,
-        _lease: &InteractionLease,
-    ) -> Result<(), AdapterError> {
-        crate::input::keyboard::reject_standalone_key_state(combo, down)
+        window_id: &str,
+        event: MouseEvent,
+        policy: InteractionPolicy,
+        lease: &InteractionLease,
+    ) -> Result<OperationReport, AdapterError> {
+        crate::actions::window_click::click_window(window_id, event, policy, lease.deadline())
     }
 
     fn drag(

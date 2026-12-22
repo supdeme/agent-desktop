@@ -46,7 +46,7 @@ fn malformed_records_are_reported_without_blocking_either_inventory() {
             true,
             |pid| {
                 assert_eq!(pid, 10);
-                Ok(Some("instance-10".into()))
+                Ok(PidOwnership::Owned("instance-10".into()))
             },
         )
         .unwrap();
@@ -129,7 +129,7 @@ fn skipped_records_preserve_matching_apps_and_retry_missing_names() {
             deadline(),
             |app| app.name == name,
             false,
-            |_| Ok(Some("instance-10".into())),
+            |_| Ok(PidOwnership::Owned("instance-10".into())),
         )
     };
     let apps = crate::system::app::app_inventory::scoped_apps_from_sources(
@@ -191,7 +191,7 @@ fn workspace_identity_aliases_do_not_make_missing_apps_retryable() {
         deadline(),
         |_| true,
         true,
-        |_| Ok(Some("instance-10".into())),
+        |_| Ok(PidOwnership::Owned("instance-10".into())),
     )
     .unwrap();
     assert_eq!(inventory.apps.len(), 1);
@@ -221,7 +221,7 @@ fn conflicting_workspace_records_remain_incomplete() {
             deadline(),
             |_| true,
             true,
-            |_| Ok(Some("instance-10".into())),
+            |_| Ok(PidOwnership::Owned("instance-10".into())),
         )
         .unwrap();
         assert!(require_complete(&inventory.skipped).is_err(), "{field}");
@@ -244,7 +244,13 @@ fn complete_inventory_skips_an_app_whose_process_is_gone() {
         deadline(),
         |_| true,
         true,
-        |pid| Ok((pid != 14192).then(|| format!("instance-{pid}"))),
+        |pid| {
+            Ok(if pid == 14192 {
+                PidOwnership::Gone
+            } else {
+                PidOwnership::Owned(format!("instance-{pid}"))
+            })
+        },
     )
     .unwrap();
 
@@ -275,7 +281,13 @@ fn scoped_lookup_skips_a_gone_duplicate_of_a_live_app() {
         deadline(),
         |app| app.name == "Preview",
         false,
-        |pid| Ok((pid != 14192).then(|| format!("instance-{pid}"))),
+        |pid| {
+            Ok(if pid == 14192 {
+                PidOwnership::Gone
+            } else {
+                PidOwnership::Owned(format!("instance-{pid}"))
+            })
+        },
     )
     .unwrap();
 
@@ -288,4 +300,40 @@ fn scoped_lookup_skips_a_gone_duplicate_of_a_live_app() {
         [10]
     );
     require_complete(&inventory.skipped).unwrap();
+}
+
+#[test]
+fn a_processless_record_blocks_only_the_lookups_it_could_answer() {
+    use agent_desktop_core::AppInventoryQuery::{All, Exact, NameOrAlias};
+    let safari = json!({"pid":-1,"field":"pid","name":"Safari","bundle_id":"com.apple.Safari","executable":"Safari"});
+    let nameless = json!({"pid":-1,"field":"pid"});
+    let no_bundle = json!({"pid":-1,"field":"pid","name":"Safari","executable":"Safari"});
+    let exact = |name, bundle_id| Exact { name, bundle_id };
+    let blocked = |record: &serde_json::Value, query| {
+        require_complete_for(std::slice::from_ref(record), query).is_err()
+    };
+    for (query, blocks) in [
+        (NameOrAlias("Calculator"), false),
+        (NameOrAlias("Safari"), true),
+        (NameOrAlias("Saf"), true),
+        (NameOrAlias("safari"), true),
+        (NameOrAlias("com.apple.Safari"), true),
+        (exact("Calculator", None), false),
+        (exact("Safari", Some("com.apple.Safari")), true),
+        (exact("Safari", Some("com.example.Other")), false),
+        (All, true),
+    ] {
+        assert_eq!(blocked(&safari, query), blocks, "{query:?}");
+    }
+    assert!(blocked(
+        &no_bundle,
+        exact("Safari", Some("com.apple.Safari"))
+    ));
+    assert!(!blocked(
+        &no_bundle,
+        exact("Calculator", Some("com.apple.calculator"))
+    ));
+    for query in [NameOrAlias("Calculator"), All] {
+        assert!(blocked(&nameless, query), "{query:?}");
+    }
 }

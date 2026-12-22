@@ -3,7 +3,7 @@ use agent_desktop_core::{
 };
 use serde_json::json;
 
-use crate::tree::properties::grid_position;
+use crate::tree::properties::{grid_position, menu_shortcut};
 use crate::tree::query::evidence_fields::{description_field, name_field};
 use crate::tree::query::node_evidence::{
     identifiers as identifier_evidence, is_transparent_wrapper, option_field,
@@ -29,6 +29,7 @@ pub(crate) fn read_node(
         stats,
         usage,
         requirements,
+        value_mode,
         deadline,
         child_plan,
     } = context;
@@ -36,6 +37,7 @@ pub(crate) fn read_node(
     let read = crate::tree::properties::element::fetch_node_attrs_with_status_for(
         element,
         requirements,
+        value_mode,
         deadline,
         usage,
     );
@@ -54,11 +56,16 @@ pub(crate) fn read_node(
         && grid_position::takes_address(raw_role, token.is_some()))
     .then(|| grid_position::read_cell_identifier(element, deadline))
     .flatten();
-    let table_size = if requirements.identifiers && grid_position::is_table_role(raw_role) {
+    let mut descriptors = if requirements.identifiers && grid_position::is_table_role(raw_role) {
         grid_position::read_table_size(element, deadline)
     } else {
         Default::default()
     };
+    if requirements.ref_evidence.descriptors && raw_role == Some("AXMenuItem") {
+        descriptors.shortcut = menu_shortcut::read_menu_shortcut(element, deadline)
+            .lenient()
+            .chord();
+    }
     let identifiers = identifier_evidence(&read.identifiers, grid_cell, requirements.identifiers);
     update_identifier_stats(&identifiers, stats);
     if read.status.invalid_element {
@@ -122,12 +129,21 @@ pub(crate) fn read_node(
     let wants_child_label = (requirements.name || requirements.description)
         && crate::tree::child_labels::should_read_child_label(&role, &attrs.name_evidence);
     let budget = child_plan.max_elements(wrapper_candidate, wants_child_label);
-    let child_read = crate::tree::query::child_read::read_children(
+    let child_read = crate::tree::query::visible_rows::read(
         element,
         attrs.role.as_deref(),
         budget,
+        child_plan.visible_rows,
         deadline,
-    );
+    )
+    .unwrap_or_else(|| {
+        crate::tree::query::child_read::read_children(
+            element,
+            attrs.role.as_deref(),
+            budget,
+            deadline,
+        )
+    });
     stats.reads.counts.child_reads += child_read.status.attempts;
     stats.reads.health.cannot_complete += child_read.status.health.cannot_complete;
     stats.reads.health.native_read_failures += child_read.status.health.native_read_failures;
@@ -235,7 +251,7 @@ pub(crate) fn read_node(
                 LocatorField::Unknown
             },
             available_actions: actions,
-            descriptors: table_size,
+            descriptors,
         },
     };
     Ok(NodeRead {

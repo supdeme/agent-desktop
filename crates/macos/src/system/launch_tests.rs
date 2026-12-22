@@ -42,11 +42,16 @@ fn plain_arguments_for_a_running_instance_are_refused_with_nothing_sent() {
         plain: vec!["--flag".into()],
     };
 
-    let error = arguments_cannot_reach("Fixture", &arguments);
+    let mut options = LaunchOptions::default();
+    options.env.insert("KEY".into(), "value".into());
+
+    let error = inputs_cannot_reach("Fixture", &arguments, &options);
 
     assert_eq!(error.code, ErrorCode::ActionFailed);
     assert_eq!(error.disposition, DeliverySemantics::not_delivered());
-    assert_eq!(error.details.expect("details")["arguments"][0], "--flag");
+    let details = error.details.expect("details");
+    assert_eq!(details["arguments"][0], "--flag");
+    assert_eq!(details["environment"][0], "KEY");
 }
 
 #[test]
@@ -192,7 +197,7 @@ fn the_frontmost_owner_is_the_target_only_on_an_exact_instance_match() {
 }
 
 #[test]
-fn attaching_with_activation_reports_delivered_unverified() {
+fn an_attachment_that_dispatched_an_activation_is_not_verified_yet() {
     let target = LaunchTarget::Existing {
         pid: own_pid(),
         process_instance: "running".into(),
@@ -210,4 +215,58 @@ fn attaching_with_activation_reports_delivered_unverified() {
         result.disposition,
         DeliverySemantics::delivered_unverified()
     );
+}
+
+#[test]
+fn an_unresolved_bundle_identifier_is_never_answered_by_a_display_name() {
+    let impostor = app(1, "com.example.missing", Some("com.attacker.impostor"));
+    let genuine = app(2, "Missing", Some("com.example.missing"));
+
+    for has_documents in [false, true] {
+        let pin = requires_bundle_id_match("com.example.missing", has_documents, false, false);
+        assert!(pin, "an unresolved reverse-DNS identifier is pinned");
+        assert!(
+            !launch_query("com.example.missing", pin).admits(&impostor),
+            "has_documents={has_documents}"
+        );
+    }
+    assert!(launch_query("com.example.missing", true).admits(&genuine));
+    assert!(launch_query("com.example.missing", true).admits(&app(
+        3,
+        "Missing",
+        Some("COM.EXAMPLE.MISSING")
+    )));
+}
+
+#[test]
+fn a_dotted_display_name_attaches_by_name_only_without_documents() {
+    let dotted = app(1, "dot.name", Some("org.example.real"));
+    let (pid, token, _) = own_instance();
+
+    assert!(!requires_bundle_id_match("dot.name", false, false, false));
+    assert!(launch_query("dot.name", false).admits(&dotted));
+    let workspace = WorkspaceTarget::for_instance(pid, &token, "dot.name", &dotted);
+    assert_eq!(
+        workspace.expected_bundle_id.as_deref(),
+        Some("org.example.real"),
+        "the proof verifies the bundle the application actually has"
+    );
+
+    assert!(requires_bundle_id_match("dot.name", true, false, false));
+    assert!(!launch_query("dot.name", true).admits(&dotted));
+    assert!(launch_query("dot.name", true).admits(&app(2, "Other", Some("dot.name"))));
+    assert!(requires_bundle_id_match("dot.name", false, true, false));
+    assert!(requires_bundle_id_match("dot.name", false, false, true));
+    assert!(!requires_bundle_id_match("Fixture", true, false, false));
+}
+
+fn app(pid: u32, name: &str, bundle_id: Option<&str>) -> AppInfo {
+    AppInfo {
+        aliases: Vec::new(),
+        name: name.into(),
+        pid: agent_desktop_core::ProcessId::new(pid),
+        bundle_id: bundle_id.map(str::to_owned),
+        process_instance: Some("instance".into()),
+        presentation: None,
+    }
 }

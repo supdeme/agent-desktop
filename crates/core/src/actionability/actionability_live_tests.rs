@@ -54,14 +54,6 @@ impl ObservationOps for LiveAdapter {
         Ok(self.bounds)
     }
 
-    fn get_live_actions(
-        &self,
-        _handle: &NativeHandle,
-        _deadline: crate::Deadline,
-    ) -> Result<Option<Vec<String>>, AdapterError> {
-        Ok(self.actions.clone())
-    }
-
     fn hit_test(
         &self,
         _handle: &NativeHandle,
@@ -120,14 +112,6 @@ impl ObservationOps for CombinedLiveAdapter {
         _handle: &NativeHandle,
         _deadline: crate::Deadline,
     ) -> Result<Option<Rect>, AdapterError> {
-        panic!("check_live should use get_live_element")
-    }
-
-    fn get_live_actions(
-        &self,
-        _handle: &NativeHandle,
-        _deadline: crate::Deadline,
-    ) -> Result<Option<Vec<String>>, AdapterError> {
         panic!("check_live should use get_live_element")
     }
 
@@ -392,3 +376,6 @@ mod semantic_geometry_tests;
 
 #[path = "actionability_live_failure_tests.rs"]
 mod failure_tests;
+
+#[path = "actionability_live_value_free_tests.rs"]
+mod value_free_tests;

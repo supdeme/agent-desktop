@@ -1,20 +1,17 @@
+use crate::system::ACCESSIBLE_INTERFACE;
+use crate::tree::interfaces::{SELECTION_INTERFACE, TEXT_INTERFACE, VALUE_INTERFACE};
 use agent_desktop_core::AdapterError;
 use zbus::Connection;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::zvariant::OwnedObjectPath;
 
-use crate::system::PROPERTIES_INTERFACE;
-use crate::tree::properties::node_read::{NULL_PATH, call};
+use crate::tree::properties::node_read::{call, is_null_object, property};
 use crate::tree::vocabulary::role_numbers::{
     COMBO_BOX, DIAL, ENTRY, LEVEL_BAR, PROGRESS_BAR, SCROLL_BAR, SLIDER, SPIN_BUTTON, TABLE_CELL,
     TERMINAL, TEXT,
 };
-use crate::tree::vocabulary::state_bits::{EDITABLE, StateBits};
+use crate::tree::vocabulary::states::EDITABLE;
 use crate::tree::{AtspiElement, Field, RawNode};
 
-const VALUE_INTERFACE: &str = "org.a11y.atspi.Value";
-const TEXT_INTERFACE: &str = "org.a11y.atspi.Text";
-const SELECTION_INTERFACE: &str = "org.a11y.atspi.Selection";
-const ACCESSIBLE_INTERFACE: &str = "org.a11y.atspi.Accessible";
 const MAX_TEXT_CHARACTERS: i32 = 64 * 1024;
 
 /// Where a node's value comes from, decided from what the node is.
@@ -43,26 +40,31 @@ impl ValueRead {
         }
     }
 
-    fn failed(detail: String) -> Self {
+    pub(crate) fn failed(detail: String) -> Self {
         Self {
             value: Field::Failed(detail),
+            truncated: false,
+        }
+    }
+
+    /// The value of a node whose read did not ask for one.
+    pub(crate) fn not_requested() -> Self {
+        Self {
+            value: Field::NotRequested,
             truncated: false,
         }
     }
 }
 
 fn advertises(node: &RawNode, interface: &str) -> bool {
-    node.traits
-        .interfaces
-        .present()
-        .is_some_and(|names| names.iter().any(|name| name == interface))
+    node.traits.interfaces.lists(interface)
 }
 
 fn editable(node: &RawNode) -> bool {
     node.traits
         .states
-        .present()
-        .is_some_and(|words| StateBits::new(words).has(EDITABLE))
+        .state_bits()
+        .is_some_and(|bits| bits.has(EDITABLE))
 }
 
 /// Which read supplies this node's value. Only the roles that carry one are
@@ -78,16 +80,16 @@ pub(crate) fn value_source(node: &RawNode) -> ValueSource {
         SLIDER | SPIN_BUTTON | PROGRESS_BAR | SCROLL_BAR | LEVEL_BAR | DIAL => {
             (ValueSource::Numeric, VALUE_INTERFACE)
         }
-        COMBO_BOX if !node.traits.interfaces.is_failed() && !advertises(node, TEXT_INTERFACE) => {
+        COMBO_BOX if !node.traits.interfaces.is_unread() && !advertises(node, TEXT_INTERFACE) => {
             (ValueSource::SelectedChild, SELECTION_INTERFACE)
         }
         ENTRY | COMBO_BOX => (ValueSource::Text, TEXT_INTERFACE),
         TABLE_CELL => (ValueSource::CellText, TEXT_INTERFACE),
-        TEXT | TERMINAL if node.traits.states.is_failed() => return ValueSource::Unknown,
+        TEXT | TERMINAL if node.traits.states.is_unread() => return ValueSource::Unknown,
         TEXT | TERMINAL if editable(node) => (ValueSource::Text, TEXT_INTERFACE),
         _ => return ValueSource::None,
     };
-    if node.traits.interfaces.is_failed() {
+    if node.traits.interfaces.is_unread() {
         ValueSource::Unknown
     } else if advertises(node, interface) {
         source
@@ -114,24 +116,6 @@ pub(crate) fn truncate_to_boundary(text: String, max_bytes: usize) -> (String, b
 /// A number as text without a trailing `.0`, or `None` when it is not finite.
 pub(crate) fn number_text(number: f64) -> Option<String> {
     number.is_finite().then(|| format!("{number}"))
-}
-
-async fn property(
-    connection: &Connection,
-    element: &AtspiElement,
-    interface: &str,
-    name: &str,
-) -> Result<OwnedValue, zbus::Error> {
-    call(
-        connection,
-        element,
-        PROPERTIES_INTERFACE,
-        "Get",
-        &(interface, name),
-    )
-    .await?
-    .body()
-    .deserialize::<OwnedValue>()
 }
 
 async fn read_number(
@@ -224,7 +208,7 @@ async fn read_selected_child(
     .await?
     .body()
     .deserialize::<(String, OwnedObjectPath)>()?;
-    if bus.is_empty() || path.as_str() == NULL_PATH {
+    if is_null_object(&bus, path.as_str()) {
         return Ok(ValueRead::absent());
     }
     let child = AtspiElement::new(bus, path.to_string(), element.pid());

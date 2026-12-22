@@ -1,3 +1,4 @@
+use crate::system::process::process_identity::PidOwnership;
 use agent_desktop_core::{
     AdapterError, AppInfo, AppInventory, AppInventoryQuery, Deadline, ErrorCode,
 };
@@ -84,7 +85,7 @@ impl WindowOwnerSnapshot {
 
     pub(crate) fn require_match(&self, identifier: &str) -> Result<(), AdapterError> {
         if self.matching_pids(identifier).is_empty() {
-            require_complete(&self.skipped)?;
+            require_complete_for(&self.skipped, exact(identifier, None))?;
         }
         Ok(())
     }
@@ -109,16 +110,6 @@ pub(crate) fn list_apps_inventory_until(deadline: Deadline) -> Result<AppInvento
         return Ok(inventory);
     }
     list_apps_with(deadline, |_| true, true)
-}
-
-pub(crate) fn require_complete(skipped: &[serde_json::Value]) -> Result<(), AdapterError> {
-    if skipped.is_empty() {
-        return Ok(());
-    }
-    Err(records::with_skipped(
-        inventory_error("AppKit application inventory skipped records"),
-        skipped,
-    ))
 }
 
 /// Apps named `name`, optionally pinned to `bundle_id`, by the core
@@ -185,7 +176,7 @@ fn list_apps_with(
         deadline,
         include,
         skip_cross_uid,
-        crate::system::process::process_identity::token_for_pid,
+        crate::system::process::process_identity::classify_owner,
     )
 }
 
@@ -196,7 +187,7 @@ fn apps_from_json(bytes: &[u8], deadline: Deadline) -> Result<Vec<AppInfo>, Adap
         deadline,
         |_| true,
         true,
-        crate::system::process::process_identity::token_for_pid,
+        crate::system::process::process_identity::classify_owner,
     )
 }
 
@@ -206,7 +197,7 @@ fn apps_from_json_with(
     deadline: Deadline,
     include: impl Fn(&AppInfo) -> bool,
     skip_cross_uid: bool,
-    resolve: impl FnMut(i32) -> Result<Option<String>, AdapterError>,
+    resolve: impl FnMut(i32) -> Result<PidOwnership, AdapterError>,
 ) -> Result<Vec<AppInfo>, AdapterError> {
     Ok(apps_inventory_from_json_with(bytes, deadline, include, skip_cross_uid, resolve)?.apps)
 }
@@ -216,7 +207,7 @@ fn apps_inventory_from_json_with(
     deadline: Deadline,
     include: impl Fn(&AppInfo) -> bool,
     skip_cross_uid: bool,
-    mut resolve: impl FnMut(i32) -> Result<Option<String>, AdapterError>,
+    mut resolve: impl FnMut(i32) -> Result<PidOwnership, AdapterError>,
 ) -> Result<AppInventory, AdapterError> {
     let bridged = bridged_snapshot(bytes)?;
     let mut apps = Vec::with_capacity(bridged.applications.len());
@@ -239,15 +230,14 @@ fn apps_inventory_from_json_with(
         ensure_before_deadline(deadline)
             .map_err(|error| records::with_skipped(error, &bridged.skipped))?;
         let process_instance = match resolve(app.pid) {
-            Ok(Some(instance)) => instance,
-            Ok(None) => continue,
-            Err(error)
-                if skip_cross_uid
-                    && crate::system::process::process_apps::is_cross_uid_identity_error(
-                        &error,
-                    ) =>
-            {
-                continue;
+            Ok(PidOwnership::Owned(instance)) => instance,
+            Ok(PidOwnership::Gone) => continue,
+            Ok(PidOwnership::Denied) if skip_cross_uid => continue,
+            Ok(PidOwnership::Denied) => {
+                return Err(records::with_skipped(
+                    crate::system::process::process_identity::denied_owner_error(app.pid),
+                    &bridged.skipped,
+                ));
             }
             Err(error) => return Err(records::with_skipped(error, &bridged.skipped)),
         };
@@ -393,6 +383,7 @@ mod tests;
 #[path = "workspace_apps_records.rs"]
 mod records;
 use records::bridged_snapshot;
+pub(crate) use records::{require_complete, require_complete_for};
 
 #[cfg(test)]
 #[path = "workspace_apps_skip_tests.rs"]

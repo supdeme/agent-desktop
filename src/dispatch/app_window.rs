@@ -1,12 +1,11 @@
 use agent_desktop_core::{
-    AppError, PlatformAdapter,
+    AppError, PlatformAdapter, WindowOp,
     commands::{
         close_app as close_app_command, focus_window as focus_window_command, helpers,
         launch as launch_command, list_apps as list_apps_command,
         list_surfaces as list_surfaces_command, list_windows as list_windows_command,
-        maximize as maximize_command, minimize as minimize_command,
         move_window as move_window_command, open_system_surface as open_system_surface_command,
-        resize_window as resize_window_command, restore as restore_command,
+        resize_window as resize_window_command, window_op as window_op_command,
     },
 };
 use serde_json::Value;
@@ -27,8 +26,8 @@ pub(super) fn launch(
 ) -> Result<Value, AppError> {
     launch_command::execute(
         launch_command::LaunchArgs {
-            app: args.app.clone(),
             options: build_launch_options(&args)?,
+            app: args.target.required("launch")?,
         },
         adapter,
         context.physical_input_policy(),
@@ -42,7 +41,7 @@ pub(super) fn close_app(
 ) -> Result<Value, AppError> {
     close_app_command::execute(
         close_app_command::CloseAppArgs {
-            app: args.app,
+            app: args.target.required("close-app")?,
             window_id: args.window_id,
             force: args.force,
             policy: if context.is_headed() {
@@ -158,46 +157,18 @@ pub(super) fn move_window(
     )
 }
 
-pub(super) fn minimize(
+pub(super) fn window_op(
     args: AppRefArgs,
+    op: WindowOp,
     adapter: &dyn PlatformAdapter,
     context: &agent_desktop_core::context::CommandContext,
 ) -> Result<Value, AppError> {
-    minimize_command::execute(
+    window_op_command::execute(
         helpers::AppArgs {
-            app: args.scope.app,
-            window_id: args.scope.window_id,
+            app: args.target.name(),
+            window_id: args.window_id,
         },
-        adapter,
-        context.physical_input_policy(),
-    )
-}
-
-pub(super) fn maximize(
-    args: AppRefArgs,
-    adapter: &dyn PlatformAdapter,
-    context: &agent_desktop_core::context::CommandContext,
-) -> Result<Value, AppError> {
-    maximize_command::execute(
-        helpers::AppArgs {
-            app: args.scope.app,
-            window_id: args.scope.window_id,
-        },
-        adapter,
-        context.physical_input_policy(),
-    )
-}
-
-pub(super) fn restore(
-    args: AppRefArgs,
-    adapter: &dyn PlatformAdapter,
-    context: &agent_desktop_core::context::CommandContext,
-) -> Result<Value, AppError> {
-    restore_command::execute(
-        helpers::AppArgs {
-            app: args.scope.app,
-            window_id: args.scope.window_id,
-        },
+        op,
         adapter,
         context.physical_input_policy(),
     )

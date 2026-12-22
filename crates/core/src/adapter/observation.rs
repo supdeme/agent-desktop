@@ -97,6 +97,23 @@ pub trait ObservationOps: Send + Sync {
         Err(AdapterError::not_supported("list_windows"))
     }
 
+    /// The window `id` names. The default lists every window; an adapter that
+    /// can find one window without that scan overrides it.
+    fn window_by_id(
+        &self,
+        id: &str,
+        deadline: Deadline,
+    ) -> Result<Option<WindowInfo>, AdapterError> {
+        let every_window = WindowFilter {
+            focused_only: false,
+            app: None,
+        };
+        Ok(self
+            .list_windows(&every_window, deadline)?
+            .into_iter()
+            .find(|window| window.id == id))
+    }
+
     /// The running applications `query` admits, the one listing of
     /// applications. An adapter may read only what the query can admit before
     /// it enriches a record. Skipped records describe incomplete evidence
@@ -131,6 +148,13 @@ pub trait ObservationOps: Send + Sync {
     /// shallow capture can re-identify its refs without a whole-window read.
     fn retains_element_tokens(&self) -> bool {
         false
+    }
+
+    /// Whether a shallow capture may trust this adapter's element tokens at all:
+    /// true where tokens are decided per observation, so the shallow walk runs
+    /// first and the census follows only an entry that carries no token.
+    fn may_retain_element_tokens(&self) -> bool {
+        self.retains_element_tokens()
     }
 
     /// Checks platform-specific context that the saved ref's identity predicate
@@ -202,6 +226,14 @@ pub trait ObservationOps: Send + Sync {
         Err(AdapterError::not_supported("get_live_value"))
     }
 
+    fn get_element_url(
+        &self,
+        _: &NativeHandle,
+        _: Deadline,
+    ) -> Result<Option<String>, AdapterError> {
+        Err(AdapterError::not_supported("get_element_url"))
+    }
+
     /// Selected text offsets in UTF-16 code units, or unavailable evidence.
     fn get_text_selection(
         &self,
@@ -219,20 +251,27 @@ pub trait ObservationOps: Send + Sync {
         Err(AdapterError::not_supported("get_live_state"))
     }
 
-    fn get_live_actions(
-        &self,
-        _handle: &NativeHandle,
-        _deadline: Deadline,
-    ) -> Result<Option<Vec<String>>, AdapterError> {
-        Err(AdapterError::not_supported("get_live_actions"))
-    }
-
     fn get_live_element(
         &self,
         _handle: &NativeHandle,
         _deadline: Deadline,
     ) -> Result<LiveElement, AdapterError> {
         Err(AdapterError::not_supported("get_live_element"))
+    }
+
+    /// The same live element evidence, read without settling the element's
+    /// value. A caller that only gates an action reads role, identity, states,
+    /// bounds and available actions, so it uses this and an unreadable or
+    /// slow value - a document body whose text pattern fails - cannot refuse
+    /// an action the element otherwise supports. `state.value` on the result
+    /// is not read and may be absent. An adapter with no cheaper read answers
+    /// from `get_live_element` unchanged.
+    fn get_live_element_without_value(
+        &self,
+        handle: &NativeHandle,
+        deadline: Deadline,
+    ) -> Result<LiveElement, AdapterError> {
+        self.get_live_element(handle, deadline)
     }
 
     /// Reads the effect witness of `handle`: its own state, the application's
@@ -327,6 +366,12 @@ pub trait ObservationOps: Send + Sync {
     ) -> Result<(), AdapterError> {
         let _ = (handle, point, deadline);
         Ok(())
+    }
+
+    /// The `display` and `routes` fields a platform adds to `data.session` in
+    /// `status`. The default adds nothing.
+    fn session_surface(&self, _deadline: crate::Deadline) -> Option<serde_json::Value> {
+        None
     }
 
     /// Whether the interactive session can be observed and driven. `None`

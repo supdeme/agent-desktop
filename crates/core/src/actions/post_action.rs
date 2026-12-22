@@ -74,7 +74,7 @@ pub(crate) fn execute_verified_deferred(
         crate::system::front_guard::FrontWatch {
             target,
             settle: ACTION_SETTLE,
-            after_release: true,
+            helper_wait: crate::system::front_guard::HelperWait::AfterAction,
         },
         |mark| run_verified_action(adapter, handle, request, lease, mark),
     )?;
@@ -153,6 +153,13 @@ fn run_readback_action(
         }
         result
     });
+    let execution = match execution {
+        Ok(result) => match typing::finish_if_echo(result, &action, adapter, handle, deadline) {
+            std::ops::ControlFlow::Break(done) => return Ok(done),
+            std::ops::ControlFlow::Continue(result) => Ok(result),
+        },
+        Err(error) => Err(error),
+    };
     if execution
         .as_ref()
         .is_err_and(|error| error.disposition == DeliverySemantics::not_delivered())
@@ -299,7 +306,7 @@ fn matches_postcondition(
         Action::Clear => state.value.as_deref().map(str::is_empty),
         Action::TypeText(_) => expected_text
             .zip(state.value.as_deref())
-            .map(|(expected, value)| expected == value),
+            .map(|(expected, value)| crate::value_matches(&state.role, expected, Some(value))),
         Action::Check | Action::Uncheck => {
             checked(observed).map(|value| value == matches!(action, Action::Check))
         }
@@ -379,11 +386,15 @@ fn verification_error(
 
 #[path = "post_action_replaced.rs"]
 mod replaced;
-
 #[cfg(test)]
 #[path = "post_action_tests.rs"]
 mod tests;
-
 #[cfg(test)]
 #[path = "post_action_toggle_tests.rs"]
 mod toggle_tests;
+#[path = "post_action_typing.rs"]
+mod typing;
+
+#[cfg(test)]
+#[path = "post_action_property_tests.rs"]
+mod post_action_property_tests;

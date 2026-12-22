@@ -2,7 +2,7 @@ use super::*;
 use clap::Parser;
 use clap::error::ErrorKind;
 
-fn sample(schema: &Value) -> Value {
+pub(super) fn sample(schema: &Value) -> Value {
     let item = if schema["type"] == "array" {
         &schema["items"]
     } else {
@@ -221,6 +221,19 @@ fn global_flags_cannot_be_set_per_call() {
         arguments.insert(global.into(), Value::from("x"));
         let error = tool.argv(&arguments).expect_err(global);
         assert!(error.contains("Unknown argument"), "{global}: {error}");
+    }
+}
+
+#[test]
+fn app_flag_is_internal_and_launch_and_close_app_require_the_app_name() {
+    for tool in tools() {
+        let properties = tool.definition()["inputSchema"]["properties"].clone();
+        assert!(properties.get("app_flag").is_none(), "{}", tool.name);
+    }
+    for path in [["launch"], ["close-app"]] {
+        let definition = tool_at(&path).definition();
+        let required = definition["inputSchema"]["required"].as_array().unwrap();
+        assert!(required.contains(&Value::from("app")), "{path:?}");
     }
 }
 

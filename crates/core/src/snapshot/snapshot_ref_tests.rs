@@ -34,8 +34,8 @@ fn drilled(role: &str, name: &str) -> AccessibilityNode {
     n
 }
 
-fn source(app: &'static str) -> crate::refs::ref_alloc_source::RefAllocSource<'static> {
-    crate::refs::ref_alloc_source::RefAllocSource {
+fn source(app: &'static str) -> crate::refs::ref_alloc_config::RefAllocSource<'static> {
+    crate::refs::ref_alloc_config::RefAllocSource {
         pid: crate::ProcessId::new(42),
         app: Some(app),
         window_id: None,
@@ -352,7 +352,7 @@ fn a_tokenless_drill_refuses_a_depth_no_walk_supports() {
     let (anchor_ref, _) = tokenless::named(&captured.refmap, "Sidebar");
     let snapshot_id = tokenless::save(&captured.refmap);
     let too_deep = TreeOptions {
-        max_depth: 51,
+        max_depth: crate::ObservationRequest::MAX_RAW_DEPTH + 1,
         ..drill_opts()
     };
     let walks_before = adapter.captures();

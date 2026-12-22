@@ -19,6 +19,7 @@ mod storage;
 pub mod system;
 pub mod trace;
 pub mod tree;
+pub mod typing;
 mod wait;
 
 pub use actionability::foreground::{ensure_foreground_allowed, foreground_denied};
@@ -59,16 +60,18 @@ pub use context::{CommandContext, WaitSelector};
 pub use cursor_overlay::{
     CURSOR_ARRIVAL_TIMEOUT_MS, CURSOR_HIGHLIGHT_HOLD_MS, CURSOR_IDLE_REST_MS,
     CURSOR_LABEL_REVEAL_MS, CURSOR_MOTION_BUDGET_MS, CURSOR_OVERLAY_GREETING, CURSOR_REST_FADE_MS,
-    CURSOR_SAME_POINT, CursorImage, CursorImages, CursorMotion, CursorMotionProfile,
+    CURSOR_SAME_POINT, CursorArrival, CursorImage, CursorImages, CursorMotion, CursorMotionProfile,
     CursorOverlayConfig, CursorOverlayControl, CursorOverlayInstruction, CursorOverlayStyle,
     CursorPhase, CursorPose, LABEL_FONT_POINTS, LABEL_PILL_HEIGHT, LABEL_PILL_MAX_WIDTH,
     LABEL_PILL_PADDING, LABEL_SHADOW_BLUR, LABEL_SHADOW_OFFSET, LABEL_SHADOW_OPACITY, LabelPill,
     MAX_CURSOR_IMAGE_BYTES, MAX_CURSOR_IMAGE_PATH_BYTES, MAX_CURSOR_IMAGE_PIXELS,
-    MAX_CURSOR_LABEL_BYTES, MAX_CURSOR_LABEL_WORDS, RENDERER_IMAGE_STEM, RendererEvent,
-    RendererState, clamp_cursor_label, is_renderer_image_stem, place_label,
+    MAX_CURSOR_LABEL_BYTES, MAX_CURSOR_LABEL_WORDS, OverlayVisibility, RENDERER_IMAGE_STEM,
+    RendererEvent, RendererState, RestState, clamp_cursor_label, is_renderer_image_stem,
+    place_label, rest_is_due, rest_wait,
 };
 pub use input::clipboard_content::ClipboardContent;
 pub use input::clipboard_format::ClipboardFormat;
+pub use input::dedup_stable::dedup_stable;
 pub use input::direction::Direction;
 pub use input::drag_params::{
     DragParams, MAX_DRAG_DROP_DELAY_MS, MAX_DRAG_DURATION_MS, MAX_DRAG_STEPS,
@@ -81,6 +84,10 @@ pub use input::mouse_event::MouseEvent;
 pub use input::mouse_event_kind::MouseEventKind;
 pub use input::pointer_observation::PointerObservation;
 pub use input::text_chunk_progress::text_chunk_progress;
+pub use input::window_point::{
+    covered, find_actionable, is_plain_click, local_in_frame, nothing_actionable,
+    require_plain_click, soft, to_screen,
+};
 pub use locator::containment_predicate::ContainmentPredicate;
 pub use locator::identity_predicate::IdentityPredicate;
 pub use locator::live_locator::{
@@ -97,13 +104,10 @@ pub use locator::state_predicate::StatePredicate;
 pub use locator::{
     LocatorQuery, accessibility_node_matches, node_context, node_matches, role_matches,
 };
-pub use notifications::dismiss_all_notifications_request::DismissAllNotificationsRequest;
-pub use notifications::dismiss_notification_request::DismissNotificationRequest;
-pub use notifications::notification_action_request::NotificationActionRequest;
-pub use notifications::notification_filter::NotificationFilter;
-pub use notifications::notification_identity::NotificationIdentity;
-pub use notifications::notification_identity_check::verify_notification_identity;
-pub use notifications::notification_info::NotificationInfo;
+pub use notifications::{
+    DismissAllNotificationsRequest, DismissNotificationRequest, NotificationActionRequest,
+    NotificationFilter, NotificationIdentity, NotificationInfo, verify_notification_identity,
+};
 pub use refs::RefMap;
 pub use refs::identity_proof::IdentityProof;
 pub use refs::ref_capabilities::RefCapabilities;
@@ -160,7 +164,7 @@ pub use system::launch_guidance::LaunchGuidance;
 pub use system::launch_refusal::already_running as launch_already_running;
 pub use system::operation_report::OperationReport;
 pub use system::operation_target::OperationTarget;
-pub use system::permission_report::{PermissionReport, SessionAvailability};
+pub use system::permission_report::{PermissionReport, PermissionScope, SessionAvailability};
 pub use system::permission_state::PermissionState;
 pub use system::process_id::ProcessId;
 pub use system::process_identity::ProcessIdentity;
@@ -191,6 +195,7 @@ pub use tree::node_match_context::NodeMatchContext;
 pub use tree::node_presentation::NodePresentation;
 pub use tree::point::Point;
 pub use tree::rect::Rect;
+pub use tree::renderer_accessibility::MAX_ACTIVATION_RETRY;
 pub use tree::renderer_kind::RendererKind;
 pub use tree::role::Role;
 pub use tree::search_text::normalize as normalize_search_text;

@@ -53,6 +53,10 @@ pub(crate) enum WindowRecordScope<'a> {
 }
 
 impl WindowRecordScope<'_> {
+    pub(super) fn names_one_owner(self) -> bool {
+        !matches!(self, Self::Pids(_))
+    }
+
     fn matches(self, pid: i32, window_number: i64) -> bool {
         match self {
             Self::Pid(expected) => pid == expected,
@@ -69,13 +73,15 @@ pub(crate) fn window_records_until(
     stabilize_records_until(deadline, || capture_once(deadline, scope))
 }
 
-fn capture_once(
+/// One read of the window list with no wait for two equal captures, for a
+/// caller that needs one pid's owner names and not a settled desktop.
+pub(crate) fn capture_once(
     deadline: Deadline,
     scope: WindowRecordScope<'_>,
 ) -> Result<Vec<WindowRecord>, AdapterError> {
     ensure_before_deadline(deadline)?;
     let mut records = records_from_dictionaries(window_dictionaries()?, scope)?;
-    capture_process_instances(&mut records, deadline)?;
+    super::cg_window_owner::capture_process_instances(&mut records, deadline, scope)?;
     ensure_before_deadline(deadline)?;
     Ok(records)
 }
@@ -131,44 +137,55 @@ pub(crate) fn records_from_dictionaries(
         if !listed {
             continue;
         }
-        let pid = i32::try_from(required_int_field(&dictionary, "kCGWindowOwnerPID")?)
-            .map_err(|_| invalid_field_error("kCGWindowOwnerPID"))?;
-        if pid <= 0 {
-            continue;
+        if let Some(record) = record_from_dictionary(&dictionary, scope, visible)? {
+            records.push(record);
         }
-        let window_number = required_int_field(&dictionary, "kCGWindowNumber")?;
-        if !scope.matches(pid, window_number) {
-            continue;
-        }
-        if dictionary
-            .find(CFString::new("kCGWindowOwnerName"))
-            .is_none()
-        {
-            continue;
-        }
-        let app_name = required_string_field(&dictionary, "kCGWindowOwnerName")?;
-        if app_name.is_empty() {
-            continue;
-        }
-        let bounds = rect_field(&dictionary, "kCGWindowBounds")
-            .ok_or_else(|| missing_field_error("kCGWindowBounds"))?;
-        records.push(WindowRecord {
-            app_name,
-            pid,
-            title: string_field(&dictionary, "kCGWindowName").filter(|title| !title.is_empty()),
-            window_number,
-            bounds,
-            visible,
-            process_instance: None,
-        });
     }
     Ok(records)
 }
 
+/// One window record from a CoreGraphics dictionary, or `None` when the scope skips it.
+pub(super) fn record_from_dictionary(
+    dictionary: &WindowDictionary,
+    scope: WindowRecordScope<'_>,
+    visible: bool,
+) -> Result<Option<WindowRecord>, AdapterError> {
+    let pid = i32::try_from(required_int_field(dictionary, "kCGWindowOwnerPID")?)
+        .map_err(|_| invalid_field_error("kCGWindowOwnerPID"))?;
+    let window_number = required_int_field(dictionary, "kCGWindowNumber")?;
+    if pid <= 0 || !scope.matches(pid, window_number) {
+        return Ok(None);
+    }
+    let owner = CFString::new("kCGWindowOwnerName");
+    if dictionary.find(&owner).is_none() {
+        return Ok(None);
+    }
+    let app_name = required_string_field(dictionary, "kCGWindowOwnerName")?;
+    if app_name.is_empty() {
+        return Ok(None);
+    }
+    let bounds = rect_field(dictionary, "kCGWindowBounds")
+        .ok_or_else(|| missing_field_error("kCGWindowBounds"))?;
+    Ok(Some(WindowRecord {
+        app_name,
+        pid,
+        title: string_field(dictionary, "kCGWindowName").filter(|title| !title.is_empty()),
+        window_number,
+        bounds,
+        visible,
+        process_instance: None,
+    }))
+}
+
 pub(super) fn window_dictionaries() -> Result<Vec<WindowDictionary>, AdapterError> {
+    dictionaries_with(window_list_options())
+}
+
+pub(super) fn dictionaries_with(
+    options: core_graphics::window::CGWindowListOption,
+) -> Result<Vec<WindowDictionary>, AdapterError> {
     use crate::tree::properties::cf_type::borrowed_cf_dictionary;
     use core_graphics::display::CGDisplay;
-    let options = window_list_options();
     let array = CGDisplay::window_list_info(options, None).ok_or_else(|| {
         inventory_error("CGWindowListCopyWindowInfo returned null instead of a window inventory")
     })?;
@@ -186,36 +203,6 @@ pub(super) fn window_dictionaries() -> Result<Vec<WindowDictionary>, AdapterErro
 fn window_list_options() -> core_graphics::window::CGWindowListOption {
     core_graphics::window::kCGWindowListOptionAll
         | core_graphics::window::kCGWindowListExcludeDesktopElements
-}
-
-pub(crate) fn capture_process_instances(
-    records: &mut [WindowRecord],
-    deadline: Deadline,
-) -> Result<(), AdapterError> {
-    capture_process_instances_with(records, deadline, |pid| {
-        crate::system::process::process_identity::token_for_pid(pid)
-    })
-}
-
-fn capture_process_instances_with(
-    records: &mut [WindowRecord],
-    deadline: Deadline,
-    mut resolve: impl FnMut(i32) -> Result<Option<String>, AdapterError>,
-) -> Result<(), AdapterError> {
-    let mut instances = std::collections::HashMap::<i32, String>::new();
-    for record in records {
-        ensure_before_deadline(deadline)?;
-        let instance = match instances.entry(record.pid) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let instance = resolve(record.pid)?
-                    .ok_or_else(|| inventory_error("Window owner exited during inventory"))?;
-                entry.insert(instance).clone()
-            }
-        };
-        record.process_instance = Some(instance);
-    }
-    Ok(())
 }
 
 type InventorySignatureEntry<'a> = (i32, i64, &'a str, Option<&'a str>, [u64; 4], bool, &'a str);
@@ -355,7 +342,7 @@ pub(crate) fn bool_field(dict: &WindowDictionary, key: &str) -> Result<bool, Ada
         .ok_or_else(|| invalid_field_error(key))
 }
 
-fn rect_field(dict: &WindowDictionary, key: &str) -> Option<Rect> {
+pub(super) fn rect_field(dict: &WindowDictionary, key: &str) -> Option<Rect> {
     use crate::tree::properties::cf_type::borrowed_cf_dictionary;
     use core_foundation::base::TCFType;
 
@@ -382,4 +369,4 @@ pub(super) fn int_or_float_field(dict: &WindowDictionary, key: &str) -> Option<f
 
 #[cfg(test)]
 #[path = "cg_window_tests.rs"]
-mod tests;
+pub(in crate::system::window) mod tests;
